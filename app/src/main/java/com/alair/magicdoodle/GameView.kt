@@ -17,6 +17,7 @@ import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
@@ -96,6 +97,17 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var paused = false
     private var lastFrame = 0L
 
+    // play-time budget for this launch; only ticks while actually playing
+    private var remainingSec = TOTAL_PLAY_SEC
+    private var timeUp = false
+
+    /** Invoked exactly once when the 10 minutes run out (main thread). */
+    var onTimeUp: (() -> Unit)? = null
+
+    /** True once the play budget is exhausted (screen frozen on the notice). */
+    val isTimeUp: Boolean
+        get() = timeUp
+
     private var hintStartAt = 0L
     private var lastShakeAt = 0L
     private var lastDrawSoundAt = 0L
@@ -149,6 +161,18 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         textSize = 25f * density
         color = Color.WHITE
         setShadowLayer(5f * density, 0f, 2f * density, 0x99000000)
+    }
+    private val timerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF01579B.toInt()
+        textSize = 64f * density
+        textAlign = Paint.Align.RIGHT
+        setShadowLayer(6f * density, 0f, 3f * density, 0x44000000)
+    }
+    private val timeUpPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xDDFFFFFF.toInt()
+        textAlign = Paint.Align.CENTER
+        textSize = 44f * density
+        setShadowLayer(4f * density, 0f, 2f * density, 0x66000000)
     }
 
     // unit shapes, scaled at draw time
@@ -252,12 +276,23 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         lastFrame = frameTimeNanos
         if (dt > 0.05f) dt = 0.05f
         if (dt < 0f) dt = 0f
-        if (!paused) update(dt)
+        if (!paused && !timeUp) update(dt)
         invalidate()
         Choreographer.getInstance().postFrameCallback(this)
     }
 
     private fun update(dt: Float) {
+        // count down first: stops exactly at 0, then flips into the time-up state
+        remainingSec -= dt
+        if (remainingSec <= 0f) {
+            remainingSec = 0f
+            if (!timeUp) {
+                timeUp = true
+                post { onTimeUp?.invoke() }
+            }
+            return
+        }
+
         twinkleT += dt
 
         // ease the background toward the active mode's palette
@@ -309,6 +344,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     // ---------------------------------------------------------------- touch
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Time is up: swallow every touch so the screen really does stop —
+        // otherwise the notice would sit on top of a canvas kids keep painting.
+        if (timeUp) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = event.actionIndex
@@ -620,8 +658,27 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         drawTexts(canvas)
         drawHint(canvas, w)
         drawButtons(canvas)
+        drawTimer(canvas, w)
 
         if (paused) canvas.drawColor(0x55000000)
+        if (timeUp) {
+            canvas.drawColor(0x99000000)
+            canvas.drawText("Time's Up!", w / 2f, h / 2f, timeUpPaint)
+        }
+    }
+
+    /** Countdown in the top-right corner; turns red and blinks near the end. */
+    private fun drawTimer(canvas: Canvas, w: Int) {
+        val total = remainingSec.coerceAtLeast(0f).toInt()
+        val text = String.format(Locale.US, "%d:%02d", total / 60, total % 60)
+        timerPaint.color = when {
+            remainingSec <= 60f ->
+                if ((remainingSec * 2).toInt() % 2 == 0) 0xFFD32F2F.toInt() else 0x33D32F2F
+            remainingSec <= 300f -> 0xFFF57F17.toInt()
+            else -> 0xFF01579B.toInt()
+        }
+        val pad = 24f * density
+        canvas.drawText(text, w - pad, pad + timerPaint.textSize, timerPaint)
     }
 
     private fun drawBackground(canvas: Canvas, w: Int, h: Int) {
@@ -858,6 +915,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         const val MODE_SPARKLE = 2
         const val MODE_COUNT = 3
         const val BTN_CLEAR = 3
+
+        /** Play budget per launch: 10 minutes. */
+        const val TOTAL_PLAY_SEC = 10f * 60f
 
         /** Hue degrees advanced per pixel of finger travel. */
         const val HUE_PER_PX = 0.5f

@@ -5,10 +5,12 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -34,6 +36,9 @@ class MainActivity : Activity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rotation / dark mode / resize must not recreate the Activity.
         gameView = GameView(this)
+        // 10 minutes are up -> freeze on "Time's Up!" and keep reading the
+        // reminder aloud on a loop (10 s pause between plays); never exit.
+        gameView.onTimeUp = { startNoticeLoop() }
         setContentView(gameView)
         window.decorView.setOnSystemUiVisibilityChangeListener {
             // Nav bar swiped in by accident -> hide it again right away.
@@ -89,12 +94,81 @@ class MainActivity : Activity(), SensorEventListener {
         accelerometer?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
+        // back from HOME while the time-up screen is showing: keep the loop going
+        if (gameView.isTimeUp && noticePlayer?.isPlaying != true) {
+            playNotice()
+        }
     }
 
     override fun onPause() {
         gameView.onPauseGame()
         sensorManager?.unregisterListener(this)
+        // silence in the background, resume later
+        gameView.removeCallbacks(noticeRunnable)
+        noticePlayer?.let {
+            if (it.isPlaying) it.pause()
+        }
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        gameView.removeCallbacks(noticeRunnable)
+        noticePlayer?.release()
+        noticePlayer = null
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------- time-up notice
+
+    private var noticePlayer: MediaPlayer? = null
+    /** Resource currently loaded into noticePlayer (0 = none yet). */
+    private var noticeRes: Int = 0
+
+    private val noticeRunnable = Runnable { playNotice() }
+
+    /**
+     * Pick the voice reminder matching the current system language:
+     * English systems get the English recording, everything else Chinese.
+     */
+    private fun noticeResId(): Int =
+        if (Locale.getDefault().language.equals("en", ignoreCase = true))
+            R.raw.timer_notice_en
+        else
+            R.raw.timer_notice
+
+    private fun startNoticeLoop() {
+        playNotice()
+    }
+
+    private fun playNotice() {
+        // (Re)pick the voice whenever it actually plays: honors the system
+        // language even if it changed while the loop was already running.
+        val resId = noticeResId()
+        if (noticePlayer == null || noticeRes != resId) {
+            noticePlayer?.release()
+            noticeRes = resId
+            Log.i(TAG, "notice voice: " + if (resId == R.raw.timer_notice_en) "en" else "zh")
+            noticePlayer = try {
+                MediaPlayer.create(this, resId)
+            } catch (e: Exception) {
+                null
+            }
+        }
+        val player = noticePlayer ?: return
+        if (isFinishing || isDestroyed) return
+        try {
+            player.seekTo(0)
+            player.setOnCompletionListener { scheduleNextNotice() }
+            player.start()
+        } catch (e: Exception) {
+            scheduleNextNotice()
+        }
+    }
+
+    private fun scheduleNextNotice() {
+        val view = gameView
+        view.removeCallbacks(noticeRunnable)
+        view.postDelayed(noticeRunnable, NOTICE_INTERVAL_MS)
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -119,5 +193,8 @@ class MainActivity : Activity(), SensorEventListener {
 
         /** Deviation from gravity (m/s^2) that counts as a shake. */
         const val SHAKE_THRESHOLD = 11f
+
+        /** Pause between two plays of the time-up reminder. */
+        const val NOTICE_INTERVAL_MS = 10_000L
     }
 }
