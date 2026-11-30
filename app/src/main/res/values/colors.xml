@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Splash background: soft twilight that hints at the magic to come -->
+    <color name="sky_top">#B39DDB</color>
+    <color name="sky_bottom">#FFF3E0</color>
+</resources>
