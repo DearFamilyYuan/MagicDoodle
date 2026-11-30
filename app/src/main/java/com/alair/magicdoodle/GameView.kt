@@ -898,7 +898,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private fun modeCx(m: Int): Float = width / 2f + (m - 1) * 76f * density
     private val buttonY: Float get() = height - 96f * density
     private val buttonR: Float = 30f * density
-    private val clearCx: Float get() = width - 46f * density
+    // Top-left: the trash button must not collide with the countdown, which
+    // owns the top-right corner (same spot as the reference projects).
+    private val clearCx: Float get() = 46f * density
     private val clearCy: Float = 46f * density
     private val clearR: Float = 26f * density
 
